@@ -27,7 +27,7 @@ For a new table (e.g. you're adding `health_mindfulness_sessions`):
    - Implement in `EABackendWriter` (one-line POST through `service.postRecords`).
    - Implement in `MultiBackendWriter` (`try await fanout { try await $0.write<…>(rows) }`).
 7. **SyncService fan-out** — at every site that writes the new table to MySQL, build the typed rows in parallel and call `try await eaWriter?.write<…>(rows)` AFTER the `mysql.execute(...)` succeeds. Same pattern as `syncQuantityType` / `syncCategoryType` / etc. Never wrap this in a separate try/catch — let errors propagate so the offending pass is logged as failed and cursors don't advance.
-8. **Reconciliation** — if the new table is UUID-keyed AND its rows can be deleted in Apple Health (so HealthKit may have fewer UUIDs than EA on a re-query), call `reconcileEverywhere(...)` at the end of the sync method exactly like the existing methods do. This is the only path that removes stale rows from EA when HealthKit drops them.
+8. **Reconciliation** — if the new table is UUID-keyed AND its rows can be deleted in Apple Health (so HealthKit may have fewer UUIDs than EA on a re-query), call `reconcileEverywhere(...)` at the end of the sync method exactly like the existing methods do, gated on `reconciles(since:)` (never on `mysql` being set: with MySQL off, EA is the only destination and still needs it). This is the only path that removes stale rows from EA when HealthKit drops them. EA's reconcile keeps rows other devices wrote (Android, HealthSense), so the window is safe on its shared tables.
 9. **Dump full-sync coverage** — the full sync (the only way to (re)establish a destination's baseline) ships data through an encrypted local dump. Add the new table to `DumpStore.DumpTable` in `Sources/HealthBeat/Services/DumpExport.swift` (with its `sqlTable` / `eaTable` / `fileName`) so `DumpFileBackendWriter` captures it on export, and add the matching `INSERT` header + row decoder in `Sources/HealthBeat/Services/DumpDrain.swift` so the MySQL drain replays it. **Without this, a user catching up a newly-enabled or reset destination silently misses the table.** If the source keeps only recent history (CoreMotion keeps 7 days), the table must be **merged, never truncated**, on delivery: return `false` from `DumpTable.replacedOnDelivery`, make its drain INSERT an upsert, and add the EA table to `HealthBeatIngestService::MERGE_IMPORT_TABLES` (and keep it out of `HealthBeatController::EXPORT_TABLES`) — otherwise a full sync erases every row older than what the device still holds.
 10. **EA query path** — `web/app/Services/HealthBeat/HealthBeatQueryService.php` if there's a reasonable read query for the new data (overview KPI, list, range query). Surface it from `web/app/Livewire/HealthData.php` and the EA Health Data web/iOS views if it's user-facing.
 11. **Agent skill** — if the data is something users will ask the agent about, add an action to `web/app/Agent/Tools/Ea/HealthBeatTool.php` and update the table map + worked examples in `web/database/seeds/bundled_skills/ea-healthbeat/SKILL.md`.
@@ -71,7 +71,7 @@ Reconciliation (deletes) runs at end of each per-type sync:
 
 ```
 reconcileEverywhere(table, type, since, until, validUUIDs)
-   → reconcileStaleRecords (MySQL DELETE)
+   → reconcileMySQLSlice (MySQL DELETE, when MySQL is a live destination)
    → eaWriter.reconcileSlice (POST /api/v1/healthbeat/reconcile)
 ```
 

@@ -40,6 +40,17 @@ final class SyncService: ObservableObject {
     /// the cursors are NOT advanced, so the next pass retries cleanly.
     var eaWriter: BackendWriter?
 
+    /// True while `exportDump` runs the `sync*` methods into the dump writer. A
+    /// live pass re-queries an overlap window and reconciles it; the export never
+    /// does (it would collect every UUID of the whole history).
+    private var isExporting = false
+
+    /// Whether this pass reconciles: a live pass over an overlap window (`since`
+    /// set), whichever destinations are live. Reconcile is the only way rows of
+    /// samples deleted in Apple Health leave MySQL and EA, so it must not depend
+    /// on MySQL being one of them.
+    private func reconciles(since: Date?) -> Bool { since != nil && !isExporting }
+
     /// Convenience: attach an `EABackendWriter` so an INCREMENTAL pass mirrors
     /// every batch to EA in addition to MySQL. Attached only when EA is
     /// configured AND already has a full-sync baseline — incremental on top of
@@ -549,7 +560,8 @@ final class SyncService: ObservableObject {
             // sync* methods build the same rows they send to EA live.
             let previousWriter = eaWriter
             eaWriter = dump
-            defer { eaWriter = previousWriter }
+            isExporting = true
+            defer { eaWriter = previousWriter; isExporting = false }
 
             let totalCats = Double(max(1, syncState.categories.count))
             var doneCats = 0.0
@@ -1827,9 +1839,10 @@ final class SyncService: ObservableObject {
         }
     }
 
-    // Reconciles stale rows against MySQL AND, if EA is enabled, the same slices via
-    // `eaWriter.reconcileSlice`. Single call site for every per-type sync method so both
-    // destinations stay in lock-step when Apple Health removes a sample. When `dates` is
+    // Reconciles stale rows against MySQL (when it is a live destination) AND, if EA is
+    // enabled, the same slices via `eaWriter.reconcileSlice`. Single call site for every
+    // per-type sync method so both destinations stay in lock-step when Apple Health
+    // removes a sample. When `dates` is
     // supplied (parallel to `validUUIDs`) the [since, until] range is sub-windowed so each
     // DELETE/request is bounded; sparse callers pass `dates == nil` for a single full-range
     // slice (unchanged behavior, just upgraded to the anti-join DELETE below).
@@ -1841,7 +1854,7 @@ final class SyncService: ObservableObject {
         until: Date,
         validUUIDs: [String],
         dates: [Date]? = nil,
-        mysql: MySQLService,
+        mysql: MySQLService?,
         displayLabel: String
     ) async throws {
         guard !validUUIDs.isEmpty else { return }
@@ -1853,21 +1866,25 @@ final class SyncService: ObservableObject {
         // Stage UUIDs into one connection-scoped temp table, refilled per slice, so we
         // don't churn CREATE/DROP DDL per window.
         let tmpTable = "hb_reconcile_valid_uuids"
-        try await mysql.execute("DROP TEMPORARY TABLE IF EXISTS `\(tmpTable)`")
-        try await mysql.execute("""
-        CREATE TEMPORARY TABLE `\(tmpTable)` (
-            uuid VARCHAR(36) NOT NULL PRIMARY KEY
-        )
-        """)
+        if let mysql {
+            try await mysql.execute("DROP TEMPORARY TABLE IF EXISTS `\(tmpTable)`")
+            try await mysql.execute("""
+            CREATE TEMPORARY TABLE `\(tmpTable)` (
+                uuid VARCHAR(36) NOT NULL PRIMARY KEY
+            )
+            """)
+        }
 
         var mysqlDeleted = 0
         var eaDeleted = 0
         for window in windows {
-            mysqlDeleted += try await reconcileMySQLSlice(
-                table: table, typeColumn: typeColumn, typeName: typeName,
-                since: window.lo, until: window.hi, validUUIDs: window.uuids,
-                mysql: mysql, tmpTable: tmpTable
-            )
+            if let mysql {
+                mysqlDeleted += try await reconcileMySQLSlice(
+                    table: table, typeColumn: typeColumn, typeName: typeName,
+                    since: window.lo, until: window.hi, validUUIDs: window.uuids,
+                    mysql: mysql, tmpTable: tmpTable
+                )
+            }
             if let eaWriter {
                 eaDeleted += try await eaWriter.reconcileSlice(
                     table: table, typeColumn: typeColumn, typeValue: typeName,
@@ -1878,7 +1895,9 @@ final class SyncService: ObservableObject {
         }
 
         // Connection-scoped; goes away on disconnect, and the next reconcile drops it first.
-        _ = try? await mysql.execute("DROP TEMPORARY TABLE IF EXISTS `\(tmpTable)`")
+        if let mysql {
+            _ = try? await mysql.execute("DROP TEMPORARY TABLE IF EXISTS `\(tmpTable)`")
+        }
 
         if mysqlDeleted > 0 {
             print("[SyncService] Reconciled \(mysqlDeleted) stale \(displayLabel) records (MySQL)")
@@ -1960,9 +1979,8 @@ final class SyncService: ObservableObject {
         try await healthKit.streamQuantitySamples(typeID: typeDesc.hkIdentifier, from: since, until: until) { hkBatch in
             for batch in hkBatch.chunked(into: insertBatchSize) {
                 try Task.checkCancellation()
-                // MySQL path only: building the SQL string and tracking UUIDs for
-                // reconcile is skipped during export (mysql == nil) so an unwindowed
-                // full-history pass doesn't accumulate millions of UUID strings.
+                // MySQL path only: building the SQL string is skipped when MySQL is
+                // not a destination (mysql == nil, as during export).
                 if let mysql {
                     let sql: String = autoreleasepool {
                         let valuesList = batch.map { s -> String in
@@ -1982,14 +2000,13 @@ final class SyncService: ObservableObject {
                         VALUES \(valuesList)
                         """
                     }
-                    // Only track UUIDs when a reconcile will run (since != nil).
-                    // A full-range re-sync (since == nil) skips this so a dense
-                    // type doesn't accumulate millions of UUID strings.
-                    if since != nil {
-                        syncedUUIDs.append(contentsOf: batch.map { $0.uuid.uuidString })
-                        syncedDates.append(contentsOf: batch.map { $0.startDate })
-                    }
                     try await mysql.execute(sql)
+                }
+                // Only track UUIDs when a reconcile will run, so a full-range pass
+                // doesn't accumulate millions of UUID strings.
+                if reconciles(since: since) {
+                    syncedUUIDs.append(contentsOf: batch.map { $0.uuid.uuidString })
+                    syncedDates.append(contentsOf: batch.map { $0.startDate })
                 }
                 if let eaWriter {
                     let rows: [HBQuantityRow] = batch.map { s in
@@ -2015,7 +2032,7 @@ final class SyncService: ObservableObject {
 
         // Reconcile: remove DB rows whose UUIDs no longer exist in HealthKit for this date range.
         // Only reconcile when re-querying an overlap window (since != nil), not on first full sync.
-        if let mysql, let since = since, !syncedUUIDs.isEmpty {
+        if reconciles(since: since), let since, !syncedUUIDs.isEmpty {
             try await reconcileEverywhere(
                 table: "health_quantity_samples", typeColumn: "type", typeName: typeName,
                 since: since, until: until ?? Date(), validUUIDs: syncedUUIDs, dates: syncedDates,
@@ -2062,14 +2079,13 @@ final class SyncService: ObservableObject {
                         VALUES \(values)
                         """
                     }
-                    // Only track UUIDs when a reconcile will run (since != nil).
-                    // A full-range re-sync (since == nil) skips this so a dense
-                    // type doesn't accumulate millions of UUID strings.
-                    if since != nil {
-                        syncedUUIDs.append(contentsOf: batch.map { $0.uuid.uuidString })
-                        syncedDates.append(contentsOf: batch.map { $0.startDate })
-                    }
                     try await mysql.execute(sql)
+                }
+                // Only track UUIDs when a reconcile will run, so a full-range pass
+                // doesn't accumulate millions of UUID strings.
+                if reconciles(since: since) {
+                    syncedUUIDs.append(contentsOf: batch.map { $0.uuid.uuidString })
+                    syncedDates.append(contentsOf: batch.map { $0.startDate })
                 }
                 if let eaWriter {
                     let rows: [HBCategoryRow] = batch.map { s in
@@ -2092,7 +2108,7 @@ final class SyncService: ObservableObject {
             }
         }
 
-        if let mysql, let since = since, !syncedUUIDs.isEmpty {
+        if reconciles(since: since), let since, !syncedUUIDs.isEmpty {
             try await reconcileEverywhere(
                 table: "health_category_samples", typeColumn: "type", typeName: typeName,
                 since: since, until: until ?? Date(), validUUIDs: syncedUUIDs, dates: syncedDates,
@@ -2144,8 +2160,10 @@ final class SyncService: ObservableObject {
                 }
                 try Task.checkCancellation()
                 if let mysql {
-                    syncedUUIDs.append(contentsOf: batch.map { $0.uuid.uuidString })
                     try await mysql.execute(sql)
+                }
+                if reconciles(since: since) {
+                    syncedUUIDs.append(contentsOf: batch.map { $0.uuid.uuidString })
                 }
                 if let eaWriter {
                     let rows: [HBWorkoutRow] = batch.map { w in
@@ -2171,7 +2189,7 @@ final class SyncService: ObservableObject {
             }
         }
 
-        if let mysql, let since = since, !syncedUUIDs.isEmpty {
+        if reconciles(since: since), let since, !syncedUUIDs.isEmpty {
             try await reconcileEverywhere(
                 table: "health_workouts", typeColumn: nil, typeName: nil,
                 since: since, until: until ?? Date(), validUUIDs: syncedUUIDs, mysql: mysql,
@@ -2251,7 +2269,7 @@ final class SyncService: ObservableObject {
             total += values.count
         }
 
-        if let mysql, let since = since, !syncedUUIDs.isEmpty {
+        if reconciles(since: since), let since, !syncedUUIDs.isEmpty {
             try await reconcileEverywhere(
                 table: "health_blood_pressure", typeColumn: nil, typeName: nil,
                 since: since, until: until ?? Date(), validUUIDs: syncedUUIDs, mysql: mysql,
@@ -2322,7 +2340,7 @@ final class SyncService: ObservableObject {
             total += 1
         }
 
-        if let mysql, let since = since, !syncedUUIDs.isEmpty {
+        if reconciles(since: since), let since, !syncedUUIDs.isEmpty {
             try await reconcileEverywhere(
                 table: "health_ecg", typeColumn: nil, typeName: nil,
                 since: since, until: until ?? Date(), validUUIDs: syncedUUIDs, mysql: mysql,
@@ -2390,7 +2408,7 @@ final class SyncService: ObservableObject {
             total += valueStrings.count
         }
 
-        if let mysql, let since = since, !syncedUUIDs.isEmpty {
+        if reconciles(since: since), let since, !syncedUUIDs.isEmpty {
             try await reconcileEverywhere(
                 table: "health_audiograms", typeColumn: nil, typeName: nil,
                 since: since, until: until ?? Date(), validUUIDs: syncedUUIDs, mysql: mysql,
@@ -2542,7 +2560,7 @@ final class SyncService: ObservableObject {
             total += valueStrings.count
         }
 
-        if let mysql, let since = since, !syncedUUIDs.isEmpty {
+        if reconciles(since: since), let since, !syncedUUIDs.isEmpty {
             try await reconcileEverywhere(
                 table: "health_vision_prescriptions", typeColumn: nil, typeName: nil,
                 since: since, until: until ?? Date(), validUUIDs: syncedUUIDs, mysql: mysql,
@@ -2631,7 +2649,7 @@ final class SyncService: ObservableObject {
             total += valueStrings.count
         }
 
-        if let mysql, let since = since, !syncedUUIDs.isEmpty {
+        if reconciles(since: since), let since, !syncedUUIDs.isEmpty {
             try await reconcileEverywhere(
                 table: "health_state_of_mind", typeColumn: nil, typeName: nil,
                 since: since, until: until ?? Date(), validUUIDs: syncedUUIDs, mysql: mysql,
