@@ -444,6 +444,10 @@ COMPLIANCE="$(plv ITSAppUsesNonExemptEncryption)"
   but did not survive into the binary."
 printf '  %-32s %s\n' "ITSAppUsesNonExemptEncryption" "$COMPLIANCE"
 
+# SIRI TEXT. App Store processing refuses App Intents text that names Apple
+# (ITMS-90626) only after the upload, when the build number is already spent.
+node scripts/ci/check-app-intents.mjs "$APP" || die "the App Intents text above would be refused by Apple."
+
 STAMPED_OS="$(plv BuildMachineOSBuild)"
 if [[ "$STAMPED_OS" =~ ^[0-9]+[A-Z]5[0-9]{3}[a-z]$ ]]; then
   die "the binary is stamped BuildMachineOSBuild=$STAMPED_OS, a SEED macOS build. Apple

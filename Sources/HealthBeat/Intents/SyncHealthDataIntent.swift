@@ -4,7 +4,7 @@ import Foundation
 struct SyncHealthDataIntent: AppIntent {
     static var title: LocalizedStringResource = "Sync Health Data"
     static var description = IntentDescription(
-        "Runs an incremental sync of your Apple Health data to your MySQL database.",
+        "Sends the health data that is new since the last sync to every enabled destination.",
         categoryName: "Sync"
     )
 

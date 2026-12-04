@@ -16,6 +16,7 @@ directory is what it runs.
     scripts/ci/appstore-profile.mjs      certificates + App Store provisioning profiles
     scripts/ci/patch-project-signing.mjs stamps signing/version onto the Release targets
     scripts/ci/write-export-options.mjs  ExportOptions.plist, one entry per bundle
+    scripts/ci/check-app-intents.mjs     refuses Siri text Apple would reject (ITMS-90626)
     scripts/ci/write-asc-key.mjs         puts the .p8 on disk, for altool only
     scripts/ci/appstore-submit.mjs       everything after the upload
 
@@ -52,6 +53,12 @@ operating system: HTTPS through URLSession, and AES-GCM from CryptoKit for the
 export files it keeps on the device (`DumpCrypto.swift`). If the app ever
 implements encryption of its own, a person has to revisit that answer. Without the
 key every upload lands as "Missing Compliance" and reaches no tester.
+
+**Siri text must not name Apple.** App Store processing rejects a build whose App
+Intents titles, descriptions or phrases contain "Apple" (ITMS-90626), after the
+upload has passed validation and spent its build number. `check-app-intents.mjs`
+reads that text out of the built app and every extension before the upload and
+stops the run naming each string. Write "health data", not "Apple Health data".
 
 **Uploading is not releasing.** `appstore-submit.mjs` waits for the build to reach
 VALID, writes What to Test, puts it in the internal group (`HB_TESTFLIGHT_GROUP`)
