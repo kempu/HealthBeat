@@ -109,8 +109,8 @@ struct MedicationRecordRow: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(record.medicationName ?? "Unknown Medication")
                 .font(.subheadline.weight(.medium))
-            if let dosage = record.dosage, !dosage.isEmpty {
-                Text(dosage)
+            if let taken = record.taken {
+                Text(taken)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

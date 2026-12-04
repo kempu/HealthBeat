@@ -31,6 +31,7 @@ protocol BackendWriter: Sendable {
     func writeAudiograms(_ rows: [HBAudiogramRow]) async throws
     func writeActivitySummaries(_ rows: [HBActivitySummaryRow]) async throws
     func writeMedications(_ rows: [HBMedicationRow]) async throws
+    func writeTrackedMedications(_ rows: [HBTrackedMedicationRow]) async throws
     func writeVisionPrescriptions(_ rows: [HBVisionRow]) async throws
     func writeStateOfMind(_ rows: [HBStateOfMindRow]) async throws
     func writeMotionActivities(_ rows: [HBMotionActivityRow]) async throws
@@ -100,6 +101,10 @@ struct EABackendWriter: BackendWriter {
     func writeMedications(_ rows: [HBMedicationRow]) async throws {
         guard !rows.isEmpty else { return }
         try await service.postRecords(endpoint: "/api/v1/healthbeat/medications", records: rows)
+    }
+    func writeTrackedMedications(_ rows: [HBTrackedMedicationRow]) async throws {
+        guard !rows.isEmpty else { return }
+        try await service.postRecords(endpoint: "/api/v1/healthbeat/tracked-medications", records: rows)
     }
     func writeVisionPrescriptions(_ rows: [HBVisionRow]) async throws {
         guard !rows.isEmpty else { return }
@@ -178,6 +183,7 @@ struct MultiBackendWriter: BackendWriter {
     func writeAudiograms(_ rows: [HBAudiogramRow]) async throws            { try await fanout { try await $0.writeAudiograms(rows) } }
     func writeActivitySummaries(_ rows: [HBActivitySummaryRow]) async throws { try await fanout { try await $0.writeActivitySummaries(rows) } }
     func writeMedications(_ rows: [HBMedicationRow]) async throws          { try await fanout { try await $0.writeMedications(rows) } }
+    func writeTrackedMedications(_ rows: [HBTrackedMedicationRow]) async throws { try await fanout { try await $0.writeTrackedMedications(rows) } }
     func writeVisionPrescriptions(_ rows: [HBVisionRow]) async throws      { try await fanout { try await $0.writeVisionPrescriptions(rows) } }
     func writeStateOfMind(_ rows: [HBStateOfMindRow]) async throws         { try await fanout { try await $0.writeStateOfMind(rows) } }
     func writeMotionActivities(_ rows: [HBMotionActivityRow]) async throws { try await fanout { try await $0.writeMotionActivities(rows) } }

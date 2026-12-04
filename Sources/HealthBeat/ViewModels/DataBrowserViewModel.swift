@@ -270,8 +270,10 @@ final class DataBrowserViewModel: ObservableObject {
                 } else if typeID == "medications" {
                     let filters = dateFilterSQL(prefix: "WHERE")
                     let rows = try await mysql.query("""
-                        SELECT uuid, medication_name, dosage, start_date, end_date, source_name
-                        FROM health_medications
+                        SELECT m.uuid, COALESCE(t.nickname, t.name, m.medication_name) AS medication_name,
+                               m.dose_quantity, m.dose_unit, t.form, m.start_date, m.end_date, m.source_name
+                        FROM health_medications m
+                        LEFT JOIN health_tracked_medications t ON t.medication_id = m.medication_id
                         \(filters.isEmpty ? "" : filters)
                         ORDER BY start_date DESC
                         LIMIT \(pageSize) OFFSET \(page * pageSize)
@@ -454,8 +456,10 @@ final class DataBrowserViewModel: ObservableObject {
                 } else if typeID == "medications" {
                     let filters = dateFilterSQL(prefix: "WHERE")
                     let rows = try await mysql.query("""
-                        SELECT uuid, medication_name, dosage, start_date, end_date, source_name
-                        FROM health_medications
+                        SELECT m.uuid, COALESCE(t.nickname, t.name, m.medication_name) AS medication_name,
+                               m.dose_quantity, m.dose_unit, t.form, m.start_date, m.end_date, m.source_name
+                        FROM health_medications m
+                        LEFT JOIN health_tracked_medications t ON t.medication_id = m.medication_id
                         \(filters.isEmpty ? "" : filters)
                         ORDER BY start_date DESC
                         LIMIT \(pageSize) OFFSET \(page * pageSize)

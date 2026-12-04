@@ -12,7 +12,7 @@ Health Beat is an iOS app that continuously syncs Apple HealthKit data to a MySQ
 - **Audiograms** — hearing sensitivity by frequency
 - **Workout routes** — GPS coordinates recorded during workouts
 - **Activity summaries** — daily ring data (active energy, exercise minutes, stand hours)
-- **Medications** — name, dosage, start/end dates (iOS 26+)
+- **Medications** — the medications tracked in Apple Health (name, nickname, form, clinical codes) and every dose: quantity and unit taken, schedule, status, time (iOS 26+). Apple Health does not share a medication's strength.
 
 ## Features
 

@@ -183,7 +183,10 @@ extension SyncService {
             // Date-keyed: upsert so a re-export refreshes the day's ring totals.
             return "INSERT INTO health_activity_summaries (date,active_energy_burned,active_energy_burned_goal,exercise_time_minutes,exercise_time_goal_minutes,stand_hours,stand_hours_goal)"
         case .medications:
-            return "INSERT IGNORE INTO health_medications (uuid,medication_name,dosage,log_status,start_date,end_date,source_name,source_bundle_id,device_name,metadata)"
+            return "INSERT IGNORE INTO health_medications (\(SyncService.medicationColumns))"
+        case .trackedMedications:
+            // Merged, not replaced: upsert so a medication's details stay current.
+            return "INSERT INTO health_tracked_medications (\(SyncService.trackedMedicationColumns))"
         case .visionPrescriptions:
             return "INSERT IGNORE INTO health_vision_prescriptions (uuid,start_date,end_date,prescription_type,right_eye_sphere,right_eye_cylinder,right_eye_axis,right_eye_add_power,right_eye_base_curve,right_eye_diameter,left_eye_sphere,left_eye_cylinder,left_eye_axis,left_eye_add_power,left_eye_base_curve,left_eye_diameter,expiration_date,source_name,source_bundle_id,device_name)"
         case .stateOfMind:
@@ -201,6 +204,8 @@ extension SyncService {
             return " ON DUPLICATE KEY UPDATE active_energy_burned=VALUES(active_energy_burned),active_energy_burned_goal=VALUES(active_energy_burned_goal),exercise_time_minutes=VALUES(exercise_time_minutes),exercise_time_goal_minutes=VALUES(exercise_time_goal_minutes),stand_hours=VALUES(stand_hours),stand_hours_goal=VALUES(stand_hours_goal)"
         case .motionActivities:
             return SyncService.motionActivityUpsertSuffix
+        case .trackedMedications:
+            return SyncService.trackedMedicationUpsertSuffix
         default:
             return ""
         }
@@ -239,8 +244,9 @@ extension SyncService {
             let r = try decoder.decode(HBActivitySummaryRow.self, from: line)
             return "(\(q(r.date)),\(qd(r.active_energy_burned)),\(qd(r.active_energy_burned_goal)),\(qd(r.exercise_time_minutes)),\(qd(r.exercise_time_goal_minutes)),\(qi(r.stand_hours)),\(qi(r.stand_hours_goal)))"
         case .medications:
-            let r = try decoder.decode(HBMedicationRow.self, from: line)
-            return "(\(q(r.uuid)),\(q(r.medication_name)),\(q(r.dosage)),\(q(r.log_status)),\(q(r.start_date)),\(q(r.end_date)),\(q(r.source_name)),\(q(r.source_bundle_id)),\(q(r.device_name)),\(q(r.metadata)))"
+            return SyncService.medicationTuple(try decoder.decode(HBMedicationRow.self, from: line))
+        case .trackedMedications:
+            return SyncService.trackedMedicationTuple(try decoder.decode(HBTrackedMedicationRow.self, from: line))
         case .visionPrescriptions:
             let r = try decoder.decode(HBVisionRow.self, from: line)
             return "(\(q(r.uuid)),\(q(r.start_date)),\(q(r.end_date)),\(r.prescription_type),\(qd(r.right_eye_sphere)),\(qd(r.right_eye_cylinder)),\(qd(r.right_eye_axis)),\(qd(r.right_eye_add_power)),\(qd(r.right_eye_base_curve)),\(qd(r.right_eye_diameter)),\(qd(r.left_eye_sphere)),\(qd(r.left_eye_cylinder)),\(qd(r.left_eye_axis)),\(qd(r.left_eye_add_power)),\(qd(r.left_eye_base_curve)),\(qd(r.left_eye_diameter)),\(q(r.expiration_date)),\(q(r.source_name)),\(q(r.source_bundle_id)),\(q(r.device_name)))"

@@ -33,7 +33,8 @@ struct HealthRecord: Identifiable {
 struct MedicationRecord: Identifiable {
     let id: String
     let medicationName: String?
-    let dosage: String?
+    /// What was taken in the medication's own units: "2 tablets", "7.5 mL".
+    let taken: String?
     let startDate: Date
     let endDate: Date?
     let sourceName: String?
@@ -45,11 +46,26 @@ struct MedicationRecord: Identifiable {
         return MedicationRecord(
             id: uuid,
             medicationName: row["medication_name"],
-            dosage: row["dosage"],
+            taken: row["dose_quantity"].flatMap(Double.init).map { takenText($0, unit: row["dose_unit"], form: row["form"]) },
             startDate: startDate,
             endDate: endDate,
             sourceName: row["source_name"]
         )
+    }
+
+    /// A count is tablets, capsules or injections, never milligrams: Apple
+    /// Health does not share a medication's strength.
+    private static func takenText(_ quantity: Double, unit: String?, form: String?) -> String {
+        let number = quantity.formatted(.number.precision(.fractionLength(0...2)))
+        guard unit == "count" else { return [number, unit].compactMap { $0 }.joined(separator: " ") }
+        let nouns: [String: (String, String)] = [
+            "tablet": ("tablet", "tablets"), "capsule": ("capsule", "capsules"),
+            "injection": ("injection", "injections"), "drops": ("drop", "drops"),
+            "spray": ("spray", "sprays"), "patch": ("patch", "patches"),
+            "suppository": ("suppository", "suppositories"), "inhaler": ("puff", "puffs"),
+        ]
+        let (one, many) = nouns[form ?? ""] ?? ("dose", "doses")
+        return "\(number) \(quantity == 1 ? one : many)"
     }
 }
 

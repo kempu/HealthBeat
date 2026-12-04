@@ -25,6 +25,7 @@ enum DumpTable: String, CaseIterable, Codable, Sendable {
     case audiograms
     case activitySummaries
     case medications
+    case trackedMedications
     case visionPrescriptions
     case stateOfMind
     case motionActivities
@@ -41,6 +42,7 @@ enum DumpTable: String, CaseIterable, Codable, Sendable {
         case .audiograms:         return "health_audiograms"
         case .activitySummaries:  return "health_activity_summaries"
         case .medications:        return "health_medications"
+        case .trackedMedications: return "health_tracked_medications"
         case .visionPrescriptions:return "health_vision_prescriptions"
         case .stateOfMind:        return "health_state_of_mind"
         case .motionActivities:   return "health_motion_activities"
@@ -49,9 +51,11 @@ enum DumpTable: String, CaseIterable, Codable, Sendable {
 
     /// False for tables whose source keeps only recent history — CoreMotion
     /// keeps 7 days, so truncating motion activity on a full sync would erase
-    /// every older row for good. Those are merged (upserted), never wiped.
+    /// every older row for good — and for the medication list, whose EA rows
+    /// also hold what EA keeps for each medication (its strength). Those are
+    /// merged (upserted), never wiped.
     var replacedOnDelivery: Bool {
-        self != .motionActivities
+        self != .motionActivities && self != .trackedMedications
     }
 
     /// EA `hb_*` table name — the `{table}` segment of `/bulk-import/{run}/{table}`.
@@ -127,7 +131,7 @@ actor DumpFileBackendWriter: BackendWriter {
         return counts
     }
 
-    // MARK: BackendWriter — the 12 tables the export covers
+    // MARK: BackendWriter — the 13 tables the export covers
 
     func writeQuantitySamples(_ rows: [HBQuantityRow]) async throws       { try append(rows, to: .quantitySamples) }
     func writeCategorySamples(_ rows: [HBCategoryRow]) async throws       { try append(rows, to: .categorySamples) }
@@ -138,6 +142,7 @@ actor DumpFileBackendWriter: BackendWriter {
     func writeAudiograms(_ rows: [HBAudiogramRow]) async throws           { try append(rows, to: .audiograms) }
     func writeActivitySummaries(_ rows: [HBActivitySummaryRow]) async throws { try append(rows, to: .activitySummaries) }
     func writeMedications(_ rows: [HBMedicationRow]) async throws         { try append(rows, to: .medications) }
+    func writeTrackedMedications(_ rows: [HBTrackedMedicationRow]) async throws { try append(rows, to: .trackedMedications) }
     func writeVisionPrescriptions(_ rows: [HBVisionRow]) async throws     { try append(rows, to: .visionPrescriptions) }
     func writeStateOfMind(_ rows: [HBStateOfMindRow]) async throws        { try append(rows, to: .stateOfMind) }
     func writeMotionActivities(_ rows: [HBMotionActivityRow]) async throws { try append(rows, to: .motionActivities) }

@@ -126,11 +126,16 @@ struct SchemaService {
     );
 
     CREATE TABLE IF NOT EXISTS health_medications (
-      id               BIGINT AUTO_INCREMENT PRIMARY KEY,
-      uuid             VARCHAR(36) UNIQUE NOT NULL,
-      medication_name  VARCHAR(255),
-      dosage           VARCHAR(255),
-      log_status       VARCHAR(50),
+      id                      BIGINT AUTO_INCREMENT PRIMARY KEY,
+      uuid                    VARCHAR(36) UNIQUE NOT NULL,
+      medication_id           VARCHAR(64),
+      medication_name         VARCHAR(255),
+      dose_quantity           DOUBLE,
+      scheduled_dose_quantity DOUBLE,
+      dose_unit               VARCHAR(32),
+      schedule_type           VARCHAR(20),
+      scheduled_date          DATETIME(3),
+      log_status              VARCHAR(50),
       start_date       DATETIME(3) NOT NULL,
       end_date         DATETIME(3),
       source_name      VARCHAR(255),
@@ -139,7 +144,19 @@ struct SchemaService {
       metadata         JSON,
       synced_at        DATETIME DEFAULT CURRENT_TIMESTAMP,
       INDEX idx_med_name (medication_name),
+      INDEX idx_med_id (medication_id, start_date),
       INDEX idx_start_date (start_date)
+    );
+
+    CREATE TABLE IF NOT EXISTS health_tracked_medications (
+      medication_id VARCHAR(64) PRIMARY KEY,
+      name          VARCHAR(255),
+      nickname      VARCHAR(255),
+      form          VARCHAR(40),
+      is_archived   TINYINT(1) NOT NULL DEFAULT 0,
+      has_schedule  TINYINT(1) NOT NULL DEFAULT 0,
+      codings       JSON,
+      synced_at     DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS location_tracks (
@@ -237,7 +254,7 @@ struct SchemaService {
     // MARK: - Schema versioning & migrations
 
     /// Current schema version. Bump this when adding new migrations.
-    static let currentSchemaVersion = 7
+    static let currentSchemaVersion = 8
 
     /// Migrations keyed by target version. Each entry contains ALTER statements
     /// to upgrade from the previous version.
@@ -276,7 +293,7 @@ struct SchemaService {
         4: [
             // v4: Add log_status column to health_medications to store
             // HKMedicationDoseEventType (taken/skipped/snoozed/delayed) from iOS 26+.
-            "ALTER TABLE health_medications ADD COLUMN log_status VARCHAR(50) AFTER dosage",
+            "ALTER TABLE health_medications ADD COLUMN log_status VARCHAR(50)",
         ],
         5: [
             // v5: Index on health_quantity_samples.type so GROUP BY type queries
@@ -320,6 +337,21 @@ struct SchemaService {
         // v7 (CoreMotion activity history) is a new table, so it lives in the
         // base DDL above, which runs on every schema init: a version-gated
         // CREATE is skipped on any database whose marker already reads >= 7.
+        8: [
+            // v8: a dose names its medication by id and records the quantity,
+            // unit and schedule as values; the "2.0 count" text goes. The
+            // one-time medication history re-read (SyncService) fills them for
+            // past doses. The medication list (health_tracked_medications) is
+            // in the base DDL.
+            "ALTER TABLE health_medications ADD COLUMN medication_id VARCHAR(64) AFTER uuid",
+            "ALTER TABLE health_medications ADD COLUMN dose_quantity DOUBLE AFTER medication_name",
+            "ALTER TABLE health_medications ADD COLUMN scheduled_dose_quantity DOUBLE AFTER dose_quantity",
+            "ALTER TABLE health_medications ADD COLUMN dose_unit VARCHAR(32) AFTER scheduled_dose_quantity",
+            "ALTER TABLE health_medications ADD COLUMN schedule_type VARCHAR(20) AFTER dose_unit",
+            "ALTER TABLE health_medications ADD COLUMN scheduled_date DATETIME(3) AFTER schedule_type",
+            "ALTER TABLE health_medications ADD INDEX idx_med_id (medication_id, start_date)",
+            "ALTER TABLE health_medications DROP COLUMN dosage",
+        ],
     ]
 
     /// Session-level cache: once schema is initialized, skip DDL + migrations for the rest
@@ -440,7 +472,8 @@ struct SchemaService {
             "health_quantity_samples", "health_category_samples", "health_workouts",
             "health_blood_pressure", "health_ecg", "health_audiograms",
             "health_activity_summaries", "health_workout_routes", "health_medications",
-            "health_vision_prescriptions", "health_state_of_mind", "health_sync_log",
+            "health_tracked_medications", "health_vision_prescriptions", "health_state_of_mind",
+            "health_sync_log",
         ]
         for table in tables {
             try await mysql.execute("TRUNCATE TABLE `\(table)`")
@@ -474,6 +507,9 @@ struct SchemaService {
         default: throw MySQLError.queryError(code: 0, message: "Unknown category: \(categoryID)")
         }
         try await mysql.execute("DELETE FROM \(table)")
+        if categoryID == "cat_medications" {
+            try await mysql.execute("DELETE FROM health_tracked_medications")
+        }
     }
 
     // Get record counts for all tables

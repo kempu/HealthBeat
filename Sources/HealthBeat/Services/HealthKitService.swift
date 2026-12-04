@@ -1,3 +1,4 @@
+import CryptoKit
 import CoreLocation
 import Foundation
 import HealthKit
@@ -986,5 +987,31 @@ extension HKWorkout {
         case .other: return "Other"
         @unknown default: return "Workout"
         }
+    }
+}
+
+// MARK: - Medication identity
+
+/// A stable string id for a medication, the same for the medication and its
+/// doses on every sync. HealthKit gives none: `HKHealthConceptIdentifier`
+/// exposes only its domain, and does not compare equal to itself from Swift.
+/// Its secure-coding archive holds the whole identifier, so the id is a digest
+/// of the archive's string values (sorted, so the archive's layout does not
+/// matter).
+enum MedicationIdentity {
+    enum Failure: LocalizedError {
+        case unreadable
+        var errorDescription: String? { "A medication's identifier could not be read" }
+    }
+
+    @available(iOS 26, *)
+    static func id(_ identifier: HKHealthConceptIdentifier) throws -> String {
+        let data = try NSKeyedArchiver.archivedData(withRootObject: identifier, requiringSecureCoding: true)
+        guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let objects = plist["$objects"] as? [Any] else { throw Failure.unreadable }
+        let values = objects.compactMap { $0 as? String }.filter { $0 != "$null" }.sorted()
+        guard !values.isEmpty else { throw Failure.unreadable }
+        let digest = SHA256.hash(data: Data(values.joined(separator: "\u{1F}").utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 }

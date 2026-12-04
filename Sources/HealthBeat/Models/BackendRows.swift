@@ -108,10 +108,19 @@ struct HBActivitySummaryRow: Codable, Sendable {
     let stand_hours_goal: Int?
 }
 
+/// One logged dose. `dose_quantity` is in `dose_unit` — for most medications
+/// `count` (tablets, capsules, injections), never milligrams: HealthKit does
+/// not share a medication's strength. `medication_id` ties the dose to its
+/// `HBTrackedMedicationRow`.
 struct HBMedicationRow: Codable, Sendable {
     let uuid: String
+    let medication_id: String?
     let medication_name: String?
-    let dosage: String?
+    let dose_quantity: Double?
+    let scheduled_dose_quantity: Double?
+    let dose_unit: String
+    let schedule_type: String
+    let scheduled_date: String?
     let log_status: String?
     let start_date: String
     let end_date: String?
@@ -119,6 +128,20 @@ struct HBMedicationRow: Codable, Sendable {
     let source_bundle_id: String?
     let device_name: String?
     let metadata: String?
+}
+
+/// A medication the user tracks in Apple Health (`HKUserAnnotatedMedication`).
+/// Keyed by `medication_id` (see `MedicationIdentity`). `codings` is a JSON
+/// array of `{system, version, code}` (RxNorm and the like, when Apple Health
+/// has them).
+struct HBTrackedMedicationRow: Codable, Sendable {
+    let medication_id: String
+    let name: String
+    let nickname: String?
+    let form: String
+    let is_archived: Bool
+    let has_schedule: Bool
+    let codings: String
 }
 
 struct HBVisionRow: Codable, Sendable {

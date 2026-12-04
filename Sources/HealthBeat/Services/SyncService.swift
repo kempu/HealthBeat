@@ -404,7 +404,8 @@ final class SyncService: ObservableObject {
                     "health_quantity_samples", "health_category_samples", "health_workouts",
                     "health_blood_pressure", "health_ecg", "health_audiograms",
                     "health_activity_summaries", "health_workout_routes", "health_medications",
-                    "health_vision_prescriptions", "health_state_of_mind", "health_motion_activities",
+                    "health_tracked_medications", "health_vision_prescriptions", "health_state_of_mind",
+                    "health_motion_activities",
                     "health_sync_log", "location_tracks", "location_geofence_events"
                 ]
                 var missingTables: [String] = []
@@ -1260,11 +1261,13 @@ final class SyncService: ObservableObject {
                 count = try await syncWorkoutRoutes(mysql: m, since: querySince)
             }
         case "cat_medications":
-            do { count = try await syncMedications(mysql: m, since: querySince) }
+            let medsSince = medicationsSince(querySince)
+            do { count = try await syncMedications(mysql: m, since: medsSince) }
             catch where SyncService.isConnectionError(error) {
                 m = try await liveMySQL()
-                count = try await syncMedications(mysql: m, since: querySince)
+                count = try await syncMedications(mysql: m, since: medsSince)
             }
+            noteMedicationsSynced(since: medsSince)
         case "cat_vision":
             do { count = try await syncVisionPrescriptions(mysql: m, since: querySince) }
             catch where SyncService.isConnectionError(error) {
@@ -1621,6 +1624,23 @@ final class SyncService: ObservableObject {
 
     // MARK: - Medication sync
 
+    /// Doses gained their medication's id, the quantity and unit taken, and
+    /// their schedule (they carried only a name and "2.0 count" before). The
+    /// first live medication sync after that change re-reads the whole
+    /// medication history once (idempotent: upsert by UUID) so past doses get
+    /// them on every baselined destination; afterwards the routine lookback
+    /// applies again. An un-baselined destination gets them from its dump.
+    private static let medicationHistoryCatchUpKey = "medicationDetailsCaughtUp.v1"
+
+    private func medicationsSince(_ routine: Date) -> Date? {
+        UserDefaults.standard.bool(forKey: Self.medicationHistoryCatchUpKey) ? routine : nil
+    }
+
+    /// Call only after a medication sync pass succeeded; marks the one-time catch-up done.
+    private func noteMedicationsSynced(since: Date?) {
+        if since == nil { UserDefaults.standard.set(true, forKey: Self.medicationHistoryCatchUpKey) }
+    }
+
     private func syncMedications(mysql: MySQLService?, since: Date?, until: Date? = nil) async throws -> Int {
         if #available(iOS 26, *) {
             return try await syncMedicationsIOS26(mysql: mysql, since: since, until: until)
@@ -1628,84 +1648,81 @@ final class SyncService: ObservableObject {
         return 0
     }
 
+    /// The medication list first (name, nickname, form, codes — every dose
+    /// names its medication by id), then every dose in the window, whether or
+    /// not its medication is still listed: a medication removed from Apple
+    /// Health keeps its doses and their id.
     @available(iOS 26, *)
     private func syncMedicationsIOS26(mysql: MySQLService?, since: Date?, until: Date? = nil) async throws -> Int {
-        var total = 0
-        var valueStrings: [String] = []
-        var pendingRows: [HBMedicationRow] = []
-        let medications = (try? await healthKit.fetchUserAnnotatedMedications()) ?? []
-
-        if medications.isEmpty {
-            let events = try await healthKit.fetchMedicationDoseEvents(from: since, until: until)
-            for event in events {
-                try Task.checkCancellation()
-                valueStrings.append(medicationValueString(event, medicationName: nil))
-                pendingRows.append(medicationRow(event, medicationName: nil))
-                if valueStrings.count >= batchSize {
-                    try await flushMedicationBatch(valueStrings, rows: pendingRows, mysql: mysql)
-                    total += valueStrings.count
-                    valueStrings.removeAll()
-                    pendingRows.removeAll()
-                }
-            }
-        } else {
-            // Iterate per medication so HealthKit's predicate engine resolves concept identifiers
-            // correctly. HKHealthConceptIdentifier does not override isEqual:, so Swift == always
-            // returns false — predicate-based filtering is the only reliable matching approach.
-            for annotated in medications {
-                let concept = annotated.medication
-                let conceptPredicate = NSPredicate(
-                    format: "%K == %@",
-                    HKPredicateKeyPathMedicationConceptIdentifier,
-                    concept.identifier
-                )
-                let events = try await healthKit.fetchMedicationDoseEvents(
-                    from: since,
-                    until: until,
-                    additionalPredicate: conceptPredicate
-                )
-                for event in events {
-                    try Task.checkCancellation()
-                    valueStrings.append(medicationValueString(event, medicationName: concept.displayText))
-                    pendingRows.append(medicationRow(event, medicationName: concept.displayText))
-                    if valueStrings.count >= batchSize {
-                        try await flushMedicationBatch(valueStrings, rows: pendingRows, mysql: mysql)
-                        total += valueStrings.count
-                        valueStrings.removeAll()
-                        pendingRows.removeAll()
-                    }
-                }
-            }
+        let medications = try await healthKit.fetchUserAnnotatedMedications()
+        let tracked = try medications.map(Self.trackedMedicationRow)
+        let names = Dictionary(tracked.map { ($0.medication_id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        if !tracked.isEmpty {
+            try Task.checkCancellation()
+            try await mysql?.execute(
+                "INSERT INTO health_tracked_medications (\(Self.trackedMedicationColumns)) VALUES "
+                + tracked.map(Self.trackedMedicationTuple).joined(separator: ",")
+                + Self.trackedMedicationUpsertSuffix)
+            try await eaWriter?.writeTrackedMedications(tracked)
         }
-        if !valueStrings.isEmpty {
-            try await flushMedicationBatch(valueStrings, rows: pendingRows, mysql: mysql)
-            total += valueStrings.count
+
+        let events = try await healthKit.fetchMedicationDoseEvents(from: since, until: until)
+        var total = 0
+        for chunk in events.chunked(into: batchSize) {
+            try Task.checkCancellation()
+            let rows = try chunk.map { event -> HBMedicationRow in
+                let id = try MedicationIdentity.id(event.medicationConceptIdentifier)
+                return Self.medicationRow(event, medicationID: id, medicationName: names[id])
+            }
+            try await mysql?.execute(
+                "INSERT INTO health_medications (\(Self.medicationColumns)) VALUES "
+                + rows.map(Self.medicationTuple).joined(separator: ",")
+                + Self.medicationUpsertSuffix)
+            try await eaWriter?.writeMedications(rows)
+            total += rows.count
         }
         return total
     }
 
-    private func flushMedicationBatch(_ values: [String], rows: [HBMedicationRow], mysql: MySQLService?) async throws {
-        try Task.checkCancellation()
-        try await mysql?.execute("""
-        INSERT IGNORE INTO health_medications
-          (uuid,medication_name,dosage,log_status,start_date,end_date,source_name,source_bundle_id,device_name,metadata)
-        VALUES \(values.joined(separator: ","))
-        """)
-        if let eaWriter, !rows.isEmpty {
-            try await eaWriter.writeMedications(rows)
-        }
+    @available(iOS 26, *)
+    private static func trackedMedicationRow(_ annotated: HKUserAnnotatedMedication) throws -> HBTrackedMedicationRow {
+        struct Coding: Encodable { let system: String; let version: String?; let code: String }
+        let concept = annotated.medication
+        let codings = concept.relatedCodings
+            .map { Coding(system: $0.system, version: $0.version, code: $0.code) }
+            .sorted { ($0.system, $0.code) < ($1.system, $1.code) }
+        return HBTrackedMedicationRow(
+            medication_id: try MedicationIdentity.id(concept.identifier),
+            name: concept.displayText,
+            nickname: annotated.nickname,
+            form: concept.generalForm.rawValue,
+            is_archived: annotated.isArchived,
+            has_schedule: annotated.hasSchedule,
+            codings: String(decoding: try JSONEncoder().encode(codings), as: UTF8.self)
+        )
     }
 
     @available(iOS 26, *)
-    private func medicationRow(
+    private static func medicationRow(
         _ event: HKMedicationDoseEvent,
+        medicationID: String,
         medicationName: String?
     ) -> HBMedicationRow {
-        let dosage = event.doseQuantity.map { "\($0) \(event.unit.unitString)" }
+        let scheduleType: String
+        switch event.scheduleType {
+        case .schedule:   scheduleType = "scheduled"
+        case .asNeeded:   scheduleType = "as_needed"
+        @unknown default: scheduleType = "unknown"
+        }
         return HBMedicationRow(
             uuid: event.uuid.uuidString,
+            medication_id: medicationID,
             medication_name: medicationName,
-            dosage: dosage,
+            dose_quantity: event.doseQuantity,
+            scheduled_dose_quantity: event.scheduledDoseQuantity,
+            dose_unit: event.unit.unitString,
+            schedule_type: scheduleType,
+            scheduled_date: event.scheduledDate.map(sqlDate),
             log_status: logStatusString(event.logStatus),
             start_date: sqlDate(event.startDate),
             end_date: sqlDate(event.endDate),
@@ -1716,25 +1733,33 @@ final class SyncService: ObservableObject {
         )
     }
 
-    @available(iOS 26, *)
-    private func medicationValueString(
-        _ event: HKMedicationDoseEvent,
-        medicationName: String?
-    ) -> String {
-        let uuid      = MySQLEscape.quote(event.uuid.uuidString)
-        let medName   = MySQLEscape.quote(medicationName)
-        let dosage    = event.doseQuantity.map { MySQLEscape.quote("\($0) \(event.unit.unitString)") } ?? "NULL"
-        let logStatus = MySQLEscape.quote(logStatusString(event.logStatus))
-        let start     = MySQLEscape.quote(sqlDate(event.startDate))
-        let end       = MySQLEscape.quote(sqlDate(event.endDate))
-        let src       = MySQLEscape.quote(event.sourceRevision.source.name)
-        let bundle    = MySQLEscape.quote(event.sourceRevision.source.bundleIdentifier)
-        let device    = MySQLEscape.quote(event.device?.name)
-        return "(\(uuid),\(medName),\(dosage),\(logStatus),\(start),\(end),\(src),\(bundle),\(device),NULL)"
+    static let medicationColumns =
+        "uuid,medication_id,medication_name,dose_quantity,scheduled_dose_quantity,dose_unit,schedule_type,scheduled_date,log_status,start_date,end_date,source_name,source_bundle_id,device_name,metadata"
+
+    /// Upsert, not INSERT IGNORE: the one-time history re-read fills the
+    /// details of doses written before they were synced. A medication no
+    /// longer listed keeps the name its doses were written with.
+    static let medicationUpsertSuffix =
+        " ON DUPLICATE KEY UPDATE medication_id=VALUES(medication_id),medication_name=COALESCE(VALUES(medication_name),medication_name),dose_quantity=VALUES(dose_quantity),scheduled_dose_quantity=VALUES(scheduled_dose_quantity),dose_unit=VALUES(dose_unit),schedule_type=VALUES(schedule_type),scheduled_date=VALUES(scheduled_date),log_status=VALUES(log_status),start_date=VALUES(start_date),end_date=VALUES(end_date),source_name=VALUES(source_name),source_bundle_id=VALUES(source_bundle_id),device_name=VALUES(device_name)"
+
+    static func medicationTuple(_ r: HBMedicationRow) -> String {
+        let q = MySQLEscape.quote
+        let qd = MySQLEscape.quoteDouble
+        return "(\(q(r.uuid)),\(q(r.medication_id)),\(q(r.medication_name)),\(qd(r.dose_quantity)),\(qd(r.scheduled_dose_quantity)),\(q(r.dose_unit)),\(q(r.schedule_type)),\(q(r.scheduled_date)),\(q(r.log_status)),\(q(r.start_date)),\(q(r.end_date)),\(q(r.source_name)),\(q(r.source_bundle_id)),\(q(r.device_name)),\(q(r.metadata)))"
+    }
+
+    static let trackedMedicationColumns = "medication_id,name,nickname,form,is_archived,has_schedule,codings"
+
+    static let trackedMedicationUpsertSuffix =
+        " ON DUPLICATE KEY UPDATE name=VALUES(name),nickname=VALUES(nickname),form=VALUES(form),is_archived=VALUES(is_archived),has_schedule=VALUES(has_schedule),codings=VALUES(codings)"
+
+    static func trackedMedicationTuple(_ r: HBTrackedMedicationRow) -> String {
+        let q = MySQLEscape.quote
+        return "(\(q(r.medication_id)),\(q(r.name)),\(q(r.nickname)),\(q(r.form)),\(r.is_archived ? 1 : 0),\(r.has_schedule ? 1 : 0),\(q(r.codings)))"
     }
 
     @available(iOS 26, *)
-    private func logStatusString(_ status: HKMedicationDoseEvent.LogStatus) -> String {
+    private static func logStatusString(_ status: HKMedicationDoseEvent.LogStatus) -> String {
         switch status {
         case .taken:               return "taken"
         case .skipped:             return "skipped"
