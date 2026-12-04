@@ -121,3 +121,7 @@ Every entry point calls `service.attachEAIfConfigured()` so the EA destination i
 - **Hardcoded timeouts in front of `SyncService` calls.** The orchestrator decides duration based on data volume; a 30s/60s cap will kill legitimate large historical pulls mid-flight.
 - **Reading from MySQL when EA's `hb_*` table can serve the same query.** EA queries are HTTP and reach the user's other clients too (web, agent); MySQL queries don't.
 - **Adding a new HealthKit type and only wiring the MySQL INSERT.** EA will silently miss that data forever. See the checklist.
+
+## Releasing
+
+Every push to `main` builds, signs and uploads the app to TestFlight through the Platform pipeline "Release Health Beat to TestFlight" (project HBDROID), and puts it in the internal testing group. Never upload from Xcode by hand: version and build numbers come from the Health Beat release scheme shared with the Android app, and a hand upload spends a number the pipeline will later be refused. `scripts/ci/README.md` explains the release and its checks; run `node --test scripts/ci/tests/*.mjs` after changing anything in `scripts/ci/`.
