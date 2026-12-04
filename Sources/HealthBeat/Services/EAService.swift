@@ -24,6 +24,8 @@ actor EAService {
         var description: String {
             switch self {
             case .notConfigured:           return "EA destination is not configured"
+            case .http(422, let body?) where Self.refusal(body) != nil:
+                return Self.refusal(body)!
             case .http(let code, let body):
                 // Trim very long bodies (HTML error pages, full SQL dumps)
                 // so they're still useful in a SwiftUI Text but don't blow
@@ -34,6 +36,12 @@ actor EAService {
             case .decoding(let e):         return "EA decoding: \(e.localizedDescription)"
             case .invalidURL:              return "EA URL is invalid"
             }
+        }
+
+        /// EA's own words for a request it refused (`{"error": "…"}` with 422).
+        private static func refusal(_ body: String) -> String? {
+            struct Refusal: Decodable { let error: String }
+            return (try? JSONDecoder().decode(Refusal.self, from: Data(body.utf8)))?.error
         }
 
         // `localizedDescription` (and Foundation's NSError bridging) reads
@@ -219,6 +227,35 @@ actor EAService {
         let req = try buildRequest(path: "/api/v1/healthbeat/place-categories" + q, method: "GET", bodyData: nil)
         let res: Wrapper = try await perform(req)
         return res.records
+    }
+
+    // MARK: - Medication strengths
+
+    /// `GET /api/v1/healthbeat/medication-strengths`: the medications taken now,
+    /// each with the strength EA keeps for it. The Health app gives no other app
+    /// a medication's strength, so EA keeps the one the user enters here.
+    func medicationStrengths() async throws -> MedicationStrengths {
+        let req = try buildRequest(path: "/api/v1/healthbeat/medication-strengths", method: "GET", bodyData: nil)
+        return try await perform(req)
+    }
+
+    /// `PUT …/medication-strengths/{id}`: the strength of one unit, as the user entered it.
+    func setMedicationStrength(id: String, amount: Double, unit: String) async throws -> MedicationStrengths {
+        struct Body: Encodable { let amount: Double; let unit: String }
+        let body = try JSONEncoder().encode(Body(amount: amount, unit: unit))
+        let req = try buildRequest(path: "/api/v1/healthbeat/medication-strengths/" + Self.pathComponent(id), method: "PUT", bodyData: body)
+        return try await perform(req)
+    }
+
+    /// `DELETE …/medication-strengths/{id}`: the user doesn't know the strength
+    /// (or removed it). EA keeps none and the app stops asking.
+    func medicationStrengthUnknown(id: String) async throws -> MedicationStrengths {
+        let req = try buildRequest(path: "/api/v1/healthbeat/medication-strengths/" + Self.pathComponent(id), method: "DELETE", bodyData: nil)
+        return try await perform(req)
+    }
+
+    private static func pathComponent(_ id: String) -> String {
+        id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? id
     }
 
     // MARK: - Internals

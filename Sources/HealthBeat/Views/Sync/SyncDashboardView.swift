@@ -7,6 +7,8 @@ struct SyncDashboardView: View {
     @ObservedObject private var iCloud = iCloudSyncService.shared
     @State private var navigateToHealthPermissions = false
     @State private var showSyncCompletedBanner = false
+    @ObservedObject private var strengths = MedicationStrengthStore.shared
+    @State private var askStrengths = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -125,6 +127,13 @@ struct SyncDashboardView: View {
                     }
                 }
 
+                // Medications EA has no strength for: the Health app gives it
+                // to no other app, so the user is asked once for each.
+                if !strengths.toAsk.isEmpty && !vm.isAnySyncRunning {
+                    Section { strengthsBanner }
+                        .transition(.opacity)
+                }
+
                 // Prerequisite issues banner
                 if !vm.prerequisiteIssues.isEmpty && !vm.isAnySyncRunning {
                     Section("Action Required") {
@@ -175,10 +184,22 @@ struct SyncDashboardView: View {
                 vm.checkPrerequisites()
                 vm.refreshLatestHealthKitDates()
             }
+            .task { await strengths.refresh() }
             .onChange(of: scenePhase) { _, phase in
                 // Back from iOS Settings (e.g. Motion & Fitness turned on):
                 // re-check so a fixed issue disappears without a relaunch.
-                if phase == .active { vm.checkPrerequisites() }
+                if phase == .active {
+                    vm.checkPrerequisites()
+                    Task { await strengths.refresh() }
+                }
+            }
+            .onChange(of: vm.isAnySyncRunning) { wasRunning, running in
+                // A sync may have brought EA medications it has no strength for.
+                if wasRunning && !running { Task { await strengths.refresh() } }
+            }
+            .animation(.default, value: strengths.toAsk.isEmpty)
+            .sheet(isPresented: $askStrengths) {
+                MedicationStrengthQuestions()
             }
             .onDisappear {
                 // Safety net: SyncService owns the idle timer during sync, but make
@@ -333,6 +354,37 @@ struct SyncDashboardView: View {
             ProgressView(value: vm.overallProgress)
                 .tint(.blue)
         }
+    }
+
+    private var strengthsBanner: some View {
+        let count = strengths.toAsk.count
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "pills.fill")
+                .foregroundStyle(.indigo)
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(count == 1 ? "How Strong Is \(strengths.toAsk[0].name)?" : "How Strong Are Your Medications?")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("The Health app doesn't share medication strengths with other apps. Enter \(count == 1 ? "it" : "them") once, and EA reads each dose as an amount.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                }
+                Button {
+                    askStrengths = true
+                } label: {
+                    Label(count == 1 ? "Add Strength" : "Add \(count) Strengths", systemImage: "plus.circle.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.indigo.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
     }
 
     private func noticeBanner(icon: String, color: Color, title: String?, message: String) -> some View {

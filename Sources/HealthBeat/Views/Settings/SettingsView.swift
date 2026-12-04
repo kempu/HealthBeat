@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage("backgroundSyncEnabled") private var backgroundSyncEnabled = true
     @AppStorage("syncReminderFrequency") private var syncReminderFrequency = "daily"
     @State private var motionState = MotionAccessState.current
+    @ObservedObject private var strengths = MedicationStrengthStore.shared
 
     var body: some View {
         NavigationStack {
@@ -61,6 +62,23 @@ struct SettingsView: View {
                      : "Tap to request permissions")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    if EAConfig.load().isConfigured {
+                        NavigationLink {
+                            MedicationStrengthsView()
+                        } label: {
+                            HStack(spacing: 12) {
+                                iconBox("pills.fill", color: .indigo)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Medication Strengths")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(strengthsSubtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -230,6 +248,13 @@ struct SettingsView: View {
             return "Reporting via \(device)"
         }
         return LocationConfig.load().trackingEnabled ? "Tracking enabled" : "Tracking disabled"
+    }
+
+    private var strengthsSubtitle: String {
+        guard strengths.state == .loaded else { return "Kept on EA" }
+        let missing = strengths.toAsk.count
+        if strengths.medications.isEmpty { return "No medications yet" }
+        return missing == 0 ? "\(strengths.medications.count) medication\(strengths.medications.count == 1 ? "" : "s")" : "\(missing) without a strength"
     }
 
     private var eaSubtitle: String {

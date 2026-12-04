@@ -80,6 +80,7 @@
 		AABB0000000000000002004B /* BackendWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABB0000000000000001004A /* BackendWriter.swift */; };
 		AABB0000000000000002004C /* EAService.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABB0000000000000001004B /* EAService.swift */; };
 		AABB0000000000000002004D /* EASettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABB0000000000000001004C /* EASettingsView.swift */; };
+		AABB00000000000000020070 /* MedicationStrengthsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABB00000000000000010070 /* MedicationStrengthsView.swift */; };
 		AABB00000000000000F1DC02 /* DumpCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABB00000000000000F1DC01 /* DumpCrypto.swift */; };
 		AABB00000000000000F1DC04 /* DumpExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABB00000000000000F1DC03 /* DumpExport.swift */; };
 		AABB00000000000000F1DC06 /* DumpDrain.swift in Sources */ = {isa = PBXBuildFile; fileRef = AABB00000000000000F1DC05 /* DumpDrain.swift */; };
@@ -190,6 +191,7 @@
 		AABB0000000000000001004A /* BackendWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackendWriter.swift; sourceTree = "<group>"; };
 		AABB0000000000000001004B /* EAService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EAService.swift; sourceTree = "<group>"; };
 		AABB0000000000000001004C /* EASettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EASettingsView.swift; sourceTree = "<group>"; };
+		AABB00000000000000010070 /* MedicationStrengthsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MedicationStrengthsView.swift; sourceTree = "<group>"; };
 		AABB00000000000000F1DC01 /* DumpCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DumpCrypto.swift; sourceTree = "<group>"; };
 		AABB00000000000000F1DC03 /* DumpExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DumpExport.swift; sourceTree = "<group>"; };
 		AABB00000000000000F1DC05 /* DumpDrain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DumpDrain.swift; sourceTree = "<group>"; };
@@ -360,6 +362,7 @@
 				AABB00000000000000010037 /* iCloudSyncSettingsView.swift */,
 				AABB0000000000000001003B /* DataValidationView.swift */,
 				AABB0000000000000001004C /* EASettingsView.swift */,
+				AABB00000000000000010070 /* MedicationStrengthsView.swift */,
 			);
 			path = Settings;
 			sourceTree = "<group>";
@@ -582,6 +585,7 @@
 				AABB0000000000000002004B /* BackendWriter.swift in Sources */,
 				AABB0000000000000002004C /* EAService.swift in Sources */,
 				AABB0000000000000002004D /* EASettingsView.swift in Sources */,
+				AABB00000000000000020070 /* MedicationStrengthsView.swift in Sources */,
 				AABB00000000000000F1DC02 /* DumpCrypto.swift in Sources */,
 				AABB00000000000000F1DC04 /* DumpExport.swift in Sources */,
 				AABB00000000000000F1DC06 /* DumpDrain.swift in Sources */,
